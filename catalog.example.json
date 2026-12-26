@@ -1,0 +1,53 @@
+{
+  "name": "Catálogo de ejemplo",
+  "packs": [
+    {
+      "name": "Bibata Modern Classic",
+      "author": "ful1e5",
+      "license": "GPL-3.0",
+      "description": "Release oficial para Windows",
+      "url": "https://github.com/ful1e5/Bibata_Cursor/releases/download/v2.0.7/Bibata-Modern-Classic-Windows.zip",
+      "sha256": "b98eca4077d6e7796ff7e710e4d220ca13439f1118160d1e7b3db9e91fdec2be"
+    },
+    {
+      "name": "Bibata Modern Ice",
+      "author": "ful1e5",
+      "license": "GPL-3.0",
+      "description": "Release oficial para Windows",
+      "url": "https://github.com/ful1e5/Bibata_Cursor/releases/download/v2.0.7/Bibata-Modern-Ice-Windows.zip",
+      "sha256": "0045e40324da5b540b3bee260f53d0792df62be9cdef91655a024ae9f151bd04"
+    },
+    {
+      "name": "macOS",
+      "author": "ful1e5",
+      "license": "GPL-3.0",
+      "description": "Release oficial para Windows",
+      "url": "https://github.com/ful1e5/apple_cursor/releases/download/v2.0.1/macOS-Windows.zip",
+      "sha256": "64a2c74780908954a2ec497f67919709280ebb8ebdf3e3b9336bac071589c9de"
+    },
+    {
+      "name": "BreezeX Dark",
+      "author": "ful1e5",
+      "license": "GPL-3.0",
+      "description": "Release oficial para Windows",
+      "url": "https://github.com/ful1e5/BreezeX_Cursor/releases/download/v2.0.1/BreezeX-Dark-Windows.zip",
+      "sha256": "b678c0650257a3286a02ab73d0e2c10c05fa5e81fcd9b9b9c7e006306f1dabd7"
+    },
+    {
+      "name": "BreezeX Light",
+      "author": "ful1e5",
+      "license": "GPL-3.0",
+      "description": "Release oficial para Windows",
+      "url": "https://github.com/ful1e5/BreezeX_Cursor/releases/download/v2.0.1/BreezeX-Light-Windows.zip",
+      "sha256": "743ef8050af98730fa370a40ff2040c3c4524e250b8e1642e4d09d7c9fc784ba"
+    },
+    {
+      "name": "GoogleDot Blue",
+      "author": "ful1e5",
+      "license": "GPL-3.0",
+      "description": "Release oficial para Windows",
+      "url": "https://github.com/ful1e5/Google_Cursor/releases/download/v2.0.0/GoogleDot-Blue-Windows.zip",
+      "sha256": "0fbecb1659e2c01ff6f5028aff29b0696e2b01b39a81f084f7e713b92443baf3"
+    }
+  ]
+}
