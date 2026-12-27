@@ -176,6 +176,7 @@ pub fn install(name: &str, source: &str, files: &BTreeMap<Role, PathBuf>) -> Res
         folder: previous.as_ref().and_then(|p| p.manifest.folder.clone()),
         favorite: previous.as_ref().is_some_and(|p| p.manifest.favorite),
         files: BTreeMap::new(),
+        ..Manifest::default()
     };
     for (role, path) in files {
         let data = format::read_limited(path, MAX_FILE_BYTES)?;

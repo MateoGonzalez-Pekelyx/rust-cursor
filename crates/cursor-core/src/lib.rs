@@ -1,6 +1,7 @@
 pub mod config;
 pub mod error;
 pub mod format;
+pub mod interaction;
 pub mod ipc;
 pub mod packs;
 pub mod paths;

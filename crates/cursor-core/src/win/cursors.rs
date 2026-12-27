@@ -39,6 +39,15 @@ pub fn restore_defaults() -> Result<()> {
     Ok(())
 }
 
+pub fn set_one(path: &Path, size: u32, role: Role) -> Result<()> {
+    let mut cursor = load(path, size)?;
+    if unsafe { SetSystemCursor(cursor.0, role.ocr_id()) } == 0 {
+        return Err(last_error("SetSystemCursor"));
+    }
+    cursor.0 = std::ptr::null_mut();
+    Ok(())
+}
+
 pub fn apply(pack: &Pack, size: u32) -> Result<()> {
     pack.validate()?;
     let mut loaded = Vec::new();

@@ -1,4 +1,4 @@
-use crate::app;
+use crate::{app, interact};
 use anyhow::{bail, Result};
 use cursor_core::config::Config;
 use cursor_core::packs;
@@ -252,6 +252,21 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             notify(hwnd, NIM_DELETE);
             app::emergency_restore();
             PostQuitMessage(0);
+            0
+        }
+        interact::WM_LISTEN => {
+            interact::listen(hwnd, wparam != 0);
+            0
+        }
+        WM_INPUT => {
+            if interact::on_input(hwnd, lparam) {
+                schedule_trim(hwnd);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_TIMER if wparam == interact::RELEASE_TIMER => {
+            interact::on_timer(hwnd);
+            schedule_trim(hwnd);
             0
         }
         m if m != 0 && m == TASKBAR_CREATED.load(Ordering::Relaxed) => {

@@ -1,3 +1,4 @@
+use crate::interact::{self, Live};
 use crate::tray;
 use anyhow::{Context, Result};
 use cursor_core::config::Config;
@@ -10,9 +11,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 
-static APPLY: Mutex<()> = Mutex::new(());
+static APPLY: Mutex<Option<Live>> = Mutex::new(None);
 
-fn apply_lock() -> MutexGuard<'static, ()> {
+pub fn apply_lock() -> MutexGuard<'static, Option<Live>> {
     APPLY.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
@@ -43,22 +44,33 @@ pub fn emergency_restore() {
     }
 }
 
-fn apply_pack(id: &str, size: u32) -> cursor_core::Result<()> {
-    cursors::apply(&Pack::load(id)?, size)
+fn apply_pack(live: &mut Option<Live>, id: &str, size: u32) -> cursor_core::Result<()> {
+    let pack = Pack::load(id)?;
+    cursors::apply(&pack, size)?;
+    set_live(live, pack.manifest.is_interactive().then(|| Live::new(pack, size)));
+    Ok(())
+}
+
+fn set_live(live: &mut Option<Live>, value: Option<Live>) {
+    *live = value;
+    interact::post_listen(WINDOW.load(Ordering::SeqCst), live.is_some());
 }
 
 pub fn reapply() -> cursor_core::Result<()> {
-    let _guard = apply_lock();
+    let mut live = apply_lock();
     let cfg = Config::load();
     match &cfg.active_pack {
-        Some(id) => apply_pack(id, cfg.size),
-        None => cursors::restore_defaults(),
+        Some(id) => apply_pack(&mut live, id, cfg.size),
+        None => {
+            set_live(&mut live, None);
+            cursors::restore_defaults()
+        }
     }
 }
 
 pub fn apply_and_save(id: &str, size: u32) -> cursor_core::Result<()> {
-    let _guard = apply_lock();
-    apply_pack(id, size)?;
+    let mut live = apply_lock();
+    apply_pack(&mut live, id, size)?;
     Config::update(|c| {
         c.active_pack = Some(id.to_string());
         c.size = size;
@@ -67,7 +79,8 @@ pub fn apply_and_save(id: &str, size: u32) -> cursor_core::Result<()> {
 }
 
 pub fn restore_and_save() -> cursor_core::Result<()> {
-    let _guard = apply_lock();
+    let mut live = apply_lock();
+    set_live(&mut live, None);
     cursors::restore_defaults()?;
     Config::update(|c| c.active_pack = None)?;
     Ok(())

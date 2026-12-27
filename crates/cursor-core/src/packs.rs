@@ -1,3 +1,4 @@
+use crate::interaction::{Interaction, State};
 use crate::{format, paths, CoreError, Result, Role};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -17,6 +18,26 @@ pub struct Manifest {
     pub favorite: bool,
 
     pub files: BTreeMap<Role, String>,
+
+    #[serde(default, skip_serializing_if = "Interaction::is_default")]
+    pub interaction: Interaction,
+
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub states: BTreeMap<State, BTreeMap<Role, String>>,
+}
+
+impl Manifest {
+    pub fn all_files(&self) -> impl Iterator<Item = &String> {
+        self.files.values().chain(self.states.values().flat_map(|m| m.values()))
+    }
+
+    pub fn state_file(&self, state: State, role: Role) -> Option<&String> {
+        self.states.get(&state).and_then(|m| m.get(&role))
+    }
+
+    pub fn is_interactive(&self) -> bool {
+        self.states.values().any(|m| !m.is_empty())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -39,7 +60,7 @@ impl Pack {
         let path = dir.join(MANIFEST);
         let text = std::fs::read_to_string(&path).map_err(|e| CoreError::io(&path, e))?;
         let manifest: Manifest = toml::from_str(&text).map_err(|e| CoreError::Pack(e.to_string()))?;
-        if manifest.files.values().any(|f| !is_safe_name(f)) {
+        if manifest.all_files().any(|f| !is_safe_name(f)) {
             return Err(CoreError::Pack(format!("{id}: rutas no permitidas en pack.toml")));
         }
         Ok(Pack {
@@ -71,7 +92,7 @@ impl Pack {
         if self.manifest.files.is_empty() {
             return Err(CoreError::Pack(format!("{}: sin cursores", self.id)));
         }
-        for file in self.manifest.files.values() {
+        for file in self.manifest.all_files() {
             format::validate_file(&self.dir.join(file))?;
         }
         Ok(())
@@ -121,6 +142,7 @@ pub fn upsert_role(name: &str, role: Role, data: &[u8]) -> Result<String> {
                 folder: None,
                 favorite: false,
                 files: BTreeMap::new(),
+                ..Manifest::default()
             };
             Pack {
                 id,
@@ -149,7 +171,7 @@ pub fn duplicate(id: &str, suffix: &str) -> Result<String> {
     let new_id = unique_id(&dir, &name);
     let target = dir.join(&new_id);
     paths::ensure_dir(&target)?;
-    for file in source.manifest.files.values() {
+    for file in source.manifest.all_files() {
         let from = source.dir.join(file);
         std::fs::copy(&from, target.join(file)).map_err(|e| CoreError::io(&from, e))?;
     }
@@ -168,6 +190,13 @@ pub fn duplicate(id: &str, suffix: &str) -> Result<String> {
 pub fn set_role(id: &str, role: Role, data: Option<&[u8]>) -> Result<()> {
     let mut pack = Pack::load(id)?;
     let old = pack.manifest.files.remove(&role);
+    let stale: Vec<String> = pack
+        .manifest
+        .states
+        .values_mut()
+        .filter_map(|m| m.remove(&role))
+        .collect();
+    pack.manifest.states.retain(|_, m| !m.is_empty());
     if let Some(data) = data {
         let ext = match format::validate(data)? {
             format::Kind::Cur => "cur",
@@ -186,10 +215,34 @@ pub fn set_role(id: &str, role: Role, data: Option<&[u8]>) -> Result<()> {
         return Err(CoreError::Pack("el paquete necesita al menos un cursor".into()));
     }
     pack.save_manifest()?;
+    for file in stale {
+        let _ = std::fs::remove_file(pack.dir.join(file));
+    }
     if let Some(old) = old {
         if !pack.manifest.files.values().any(|f| f.eq_ignore_ascii_case(&old)) {
             let _ = std::fs::remove_file(pack.dir.join(old));
         }
+    }
+    Ok(())
+}
+
+pub fn set_state(id: &str, role: Role, state: State, data: &[u8]) -> Result<()> {
+    let mut pack = Pack::load(id)?;
+    let ext = match format::validate(data)? {
+        format::Kind::Cur => "cur",
+        format::Kind::Ani => "ani",
+    };
+    let file = format!("{role:?}-{state:?}.{ext}").to_lowercase();
+    paths::atomic_write(&pack.dir.join(&file), data)?;
+    let old = pack
+        .manifest
+        .states
+        .entry(state)
+        .or_default()
+        .insert(role, file.clone());
+    pack.save_manifest()?;
+    if let Some(old) = old.filter(|o| !o.eq_ignore_ascii_case(&file)) {
+        let _ = std::fs::remove_file(pack.dir.join(old));
     }
     Ok(())
 }
@@ -243,6 +296,12 @@ mod tests {
         assert_eq!(Pack::load(&copy)?.manifest.name, "Base (mezcla)");
         assert!(Pack::load(&copy)?.file(Role::Normal).is_none());
         assert!(set_role(&copy, Role::Hand, None).is_err());
+        set_state(&copy, Role::Hand, State::Pressed, &data)?;
+        let second = duplicate(&copy, "otra")?;
+        assert!(Pack::load(&second)?.manifest.is_interactive());
+        assert!(Pack::load(&second)?.validate().is_ok());
+        set_role(&second, Role::Hand, Some(&data))?;
+        assert!(!Pack::load(&second)?.manifest.is_interactive());
         let _ = std::fs::remove_dir_all(home);
         Ok(())
     }

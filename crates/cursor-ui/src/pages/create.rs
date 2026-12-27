@@ -5,6 +5,8 @@ use crate::theme;
 use crate::widgets::{self, Icon};
 use cursor_core::convert::{self, SourceFrame};
 use cursor_core::format::Frame;
+use cursor_core::interaction::{Interaction, State};
+use cursor_core::ipc::Request;
 use cursor_core::{packs, Role};
 use eframe::egui::{self, Align2, FontId, Rect, RichText, Sense, Stroke, StrokeKind, TextureOptions, Vec2};
 use std::collections::BTreeMap;
@@ -18,8 +20,28 @@ struct Slot {
     anim: Option<Anim>,
 }
 
+/// `None` es la imagen en reposo.
+type Stage = Option<State>;
+
+const STAGES: [(Stage, &str); 4] = [
+    (None, "Normal"),
+    (Some(State::Pressed), "Al apretar"),
+    (Some(State::Dragging), "Arrastrando"),
+    (Some(State::Released), "Al soltar"),
+];
+
+#[derive(Default)]
+struct Try {
+    origin: Option<egui::Pos2>,
+    dragging: bool,
+    released_at: Option<f64>,
+}
+
 pub struct CreateState {
-    slots: BTreeMap<Role, Slot>,
+    slots: BTreeMap<(Role, Stage), Slot>,
+    stage: Stage,
+    interaction: Interaction,
+    trying: Try,
     role: Role,
     size: u32,
     name: String,
@@ -29,6 +51,9 @@ impl Default for CreateState {
     fn default() -> Self {
         Self {
             slots: BTreeMap::new(),
+            stage: None,
+            interaction: Interaction::default(),
+            trying: Try::default(),
             role: Role::Normal,
             size: 32,
             name: "Mi paquete".into(),
@@ -46,18 +71,22 @@ fn default_hotspot(role: Role, size: u32) -> (u32, u32) {
 }
 
 pub fn open(app: &mut App, path: PathBuf) {
-    let role = app.create.role;
+    let (role, stage) = (app.create.role, app.create.stage);
     app.spawn(
         move || convert::load(&path).map_err(|e| e.to_string()),
         move |app, result| match result {
             Ok(frames) => {
-                let hot = default_hotspot(role, app.create.size);
+                // Los estados heredan el punto de clic de la imagen normal para que no salte.
+                let hot = match app.create.slots.get(&(role, None)) {
+                    Some(base) if stage.is_some() => base.hot,
+                    _ => default_hotspot(role, app.create.size),
+                };
                 let slot = Slot {
                     source: Arc::new(frames),
                     hot,
                     anim: None,
                 };
-                app.create.slots.insert(role, slot);
+                app.create.slots.insert((role, stage), slot);
                 app.info(format!("Imagen puesta en «{}»", role.label()));
             }
             Err(e) => app.error(e),
@@ -78,10 +107,10 @@ fn next_empty(state: &CreateState) -> Option<Role> {
         .cycle()
         .skip(start + 1)
         .take(Role::ALL.len())
-        .find(|r| !state.slots.contains_key(r))
+        .find(|r| !state.slots.contains_key(&(*r, None)))
 }
 
-fn ensure_anim<'a>(slot: &'a mut Slot, ctx: &egui::Context, role: Role, size: u32) -> &'a Anim {
+fn ensure_anim<'a>(slot: &'a mut Slot, ctx: &egui::Context, key: (Role, Stage), size: u32) -> &'a Anim {
     let Slot { source, hot, anim } = slot;
     anim.get_or_insert_with(|| {
         let frames: Vec<Frame> = source
@@ -91,7 +120,7 @@ fn ensure_anim<'a>(slot: &'a mut Slot, ctx: &egui::Context, role: Role, size: u3
                 delay_ms: f.delay_ms,
             })
             .collect();
-        Anim::from_frames(ctx, &format!("slot-{role:?}"), &frames, TextureOptions::LINEAR)
+        Anim::from_frames(ctx, &format!("slot-{key:?}"), &frames, TextureOptions::LINEAR)
     })
 }
 
@@ -120,11 +149,20 @@ fn slots(app: &mut App, ui: &mut egui::Ui) {
                 ui.painter()
                     .rect(rect, 0.0, fill, Stroke::new(width, border), StrokeKind::Inside);
                 let center = rect.center() - Vec2::new(0.0, 9.0);
-                match app.create.slots.get_mut(&role) {
+                let extras = State::ALL
+                    .into_iter()
+                    .filter(|s| app.create.slots.contains_key(&(role, Some(*s))))
+                    .count();
+                for i in 0..extras {
+                    let at = rect.left_top() + Vec2::new(8.0 + i as f32 * 8.0, 8.0);
+                    ui.painter()
+                        .rect_filled(Rect::from_center_size(at, Vec2::splat(5.0)), 0.0, theme::ACCENT);
+                }
+                match app.create.slots.get_mut(&(role, None)) {
                     Some(slot) => {
                         let side = (tile.y - 32.0).min(48.0);
                         let at = Rect::from_center_size(center, Vec2::splat(side));
-                        ensure_anim(slot, ui.ctx(), role, size).paint(ui, at);
+                        ensure_anim(slot, ui.ctx(), (role, None), size).paint(ui, at);
                         ui.painter().rect_filled(
                             Rect::from_center_size(rect.right_top() + Vec2::new(-10.0, 10.0), Vec2::splat(8.0)),
                             0.0,
@@ -157,6 +195,19 @@ fn editor(app: &mut App, ui: &mut egui::Ui) {
     let role = app.create.role;
     let size = app.create.size;
     ui.vertical_centered(|ui| ui.label(RichText::new(role.label()).font(theme::bold(20.0))));
+    ui.horizontal(|ui| {
+        let each = (ui.available_width() - ui.spacing().item_spacing.x * 3.0) / 4.0;
+        for (stage, label) in STAGES {
+            let filled = app.create.slots.contains_key(&(role, stage));
+            let text = RichText::new(label).size(12.0);
+            let text = if filled { text.color(theme::OK) } else { text };
+            let button = egui::Button::selectable(app.create.stage == stage, text);
+            if ui.add_sized([each, 26.0], button).clicked() {
+                app.create.stage = stage;
+            }
+        }
+    });
+    let key = (role, app.create.stage);
     let side = ui.available_width().min(ui.available_height() - 80.0).max(120.0);
 
     ui.add_space(((ui.available_height() - side - 80.0) / 2.0).max(0.0));
@@ -171,7 +222,7 @@ fn editor(app: &mut App, ui: &mut egui::Ui) {
         ui.painter()
             .rect_filled(Rect::from_min_size(min, Vec2::splat(cell)), 0.0, color);
     }
-    let Some(slot) = app.create.slots.get_mut(&role) else {
+    let Some(slot) = app.create.slots.get_mut(&key) else {
         ui.painter().rect_filled(rect, 0.0, theme::BG);
         let c = rect.center();
         ui.painter().rect_filled(
@@ -202,7 +253,7 @@ fn editor(app: &mut App, ui: &mut egui::Ui) {
         }
         return;
     };
-    ensure_anim(slot, ui.ctx(), role, size).paint(ui, rect);
+    ensure_anim(slot, ui.ctx(), key, size).paint(ui, rect);
     let zoom = side / size as f32;
     if let Some(pos) = response.interact_pointer_pos() {
         let p = (pos - rect.min) / zoom;
@@ -234,10 +285,10 @@ fn editor(app: &mut App, ui: &mut egui::Ui) {
             pick(app);
         }
         if ui.button("Quitar").clicked() {
-            app.create.slots.remove(&role);
+            app.create.slots.remove(&key);
         }
         if ui.button("Exportar…").clicked() {
-            export_file(app, role);
+            export_file(app, key);
         }
     });
 }
@@ -266,26 +317,20 @@ fn options(app: &mut App, ui: &mut egui::Ui) {
         }
     });
 
-    ui.label(RichText::new("Pruébalo").color(theme::TEXT_DIM));
-    let height = (ui.available_height() - 170.0).max(70.0);
-    let (pad, response) = ui.allocate_exact_size(Vec2::new(wide, height), Sense::hover());
-    ui.painter().rect_filled(pad, 0.0, theme::TILE);
-    let (role, size) = (app.create.role, app.create.size);
-    let note = match app.create.slots.get_mut(&role) {
-        Some(slot) if response.hovered() => {
-            ensure_anim(slot, ui.ctx(), role, size).follow_pointer(ui.ctx(), size);
-            None
-        }
-        Some(_) => Some("Pasa el ratón por aquí"),
-        None => Some("Primero elige una imagen"),
-    };
-    if let Some(note) = note {
-        let font = FontId::proportional(12.0);
-        ui.painter()
-            .text(pad.center(), Align2::CENTER_CENTER, note, font, theme::TEXT_DIM);
-    }
+    ui.label(RichText::new("Clics").color(theme::TEXT_DIM));
+    let settings = &mut app.create.interaction;
+    ui.add(egui::Slider::new(&mut settings.release_ms, 50..=2000).suffix(" ms"))
+        .on_hover_text("Cuánto dura la imagen «Al soltar»");
+    ui.checkbox(&mut settings.right_click, "Reaccionar al clic derecho");
+    ui.checkbox(&mut settings.middle_click, "Reaccionar a la rueda");
 
-    let done = app.create.slots.len();
+    ui.label(RichText::new("Pruébalo").color(theme::TEXT_DIM));
+    let height = (ui.available_height() - 170.0).max(80.0);
+    let (pad, response) = ui.allocate_exact_size(Vec2::new(wide, height), Sense::click_and_drag());
+    ui.painter().rect_filled(pad, 0.0, theme::TILE);
+    try_pad(app, ui, pad, &response);
+
+    let done = app.create.slots.keys().filter(|k| k.1.is_none()).count();
     let total = Role::ALL.len();
     ui.add(
         egui::ProgressBar::new(done as f32 / total as f32)
@@ -298,6 +343,7 @@ fn options(app: &mut App, ui: &mut egui::Ui) {
             let button = egui::Button::new("Siguiente vacía ›");
             if ui.add_sized([wide, 32.0], button).on_hover_text(next.label()).clicked() {
                 app.create.role = next;
+                app.create.stage = None;
             }
         }
         None => {
@@ -307,7 +353,7 @@ fn options(app: &mut App, ui: &mut egui::Ui) {
             );
         }
     }
-    ui.add_enabled_ui(done > 0, |ui| {
+    ui.add_enabled_ui(!app.create.slots.is_empty(), |ui| {
         if ui.add_sized([wide, 40.0], theme::primary("Guardar paquete")).clicked() {
             save(app);
         }
@@ -315,8 +361,61 @@ fn options(app: &mut App, ui: &mut egui::Ui) {
         if ui.add_sized([wide, 24.0], clear).clicked() {
             app.create.slots.clear();
             app.create.role = Role::Normal;
+            app.create.stage = None;
+            app.create.interaction = Interaction::default();
         }
     });
+}
+
+fn try_pad(app: &mut App, ui: &egui::Ui, pad: Rect, response: &egui::Response) {
+    let (role, size) = (app.create.role, app.create.size);
+    let settings = app.create.interaction;
+    let (now, pos, down) = ui.input(|i| {
+        let down = i.pointer.primary_down()
+            || (settings.right_click && i.pointer.secondary_down())
+            || (settings.middle_click && i.pointer.middle_down());
+        (i.time, i.pointer.latest_pos(), down)
+    });
+    let has_release = app.create.slots.contains_key(&(role, Some(State::Released)));
+    let trying = &mut app.create.trying;
+    let started = down && (response.hovered() || response.is_pointer_button_down_on());
+    if let (true, Some(pos)) = (down && (trying.origin.is_some() || started), pos) {
+        let origin = *trying.origin.get_or_insert(pos);
+        trying.dragging |= origin.distance(pos) > 6.0;
+        trying.released_at = None;
+    } else if trying.origin.take().is_some() {
+        trying.dragging = false;
+        trying.released_at = has_release.then_some(now);
+    }
+    let held = trying.origin.is_some();
+    let left = trying
+        .released_at
+        .map(|t| f64::from(settings.release_ms) / 1000.0 - (now - t))
+        .filter(|left| *left > 0.0);
+    let wanted = if held && trying.dragging {
+        vec![Some(State::Dragging), Some(State::Pressed), None]
+    } else if held {
+        vec![Some(State::Pressed), None]
+    } else if let Some(left) = left {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left));
+        vec![Some(State::Released), None]
+    } else {
+        vec![None]
+    };
+    let stage = wanted.into_iter().find(|s| app.create.slots.contains_key(&(role, *s)));
+    let note = match stage.and_then(|s| app.create.slots.get_mut(&(role, s)).map(|slot| (s, slot))) {
+        Some((stage, slot)) if response.hovered() || held => {
+            ensure_anim(slot, ui.ctx(), (role, stage), size).follow_pointer(ui.ctx(), size);
+            None
+        }
+        Some(_) => Some("Pasa el ratón, haz clic y arrastra"),
+        None => Some("Primero elige una imagen"),
+    };
+    if let Some(note) = note {
+        let font = FontId::proportional(12.0);
+        ui.painter()
+            .text(pad.center(), Align2::CENTER_CENTER, note, font, theme::TEXT_DIM);
+    }
 }
 
 fn column(ui: &mut egui::Ui, rect: Rect, id: &str, add: impl FnOnce(&mut egui::Ui)) {
@@ -335,10 +434,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     title(
         ui,
         "Crear",
-        "Una imagen o GIF por apariencia. Las que dejes vacías usan las de Windows",
+        "Una imagen o GIF por apariencia y por clic. Lo que dejes vacío no cambia",
     );
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        let space = Vec2::new(ui.available_width(), ui.available_height().max(470.0));
+        let space = Vec2::new(ui.available_width(), ui.available_height().max(600.0));
         let (area, _) = ui.allocate_exact_size(space, Sense::hover());
         let gap = 12.0;
         let left = (area.width() * 0.31).clamp(215.0, 360.0);
@@ -354,8 +453,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     });
 }
 
-fn export_file(app: &mut App, role: Role) {
-    let Some(slot) = app.create.slots.get(&role) else {
+fn export_file(app: &mut App, key: (Role, Stage)) {
+    let Some(slot) = app.create.slots.get(&key) else {
         return;
     };
     let (source, hot, size) = (slot.source.clone(), slot.hot, app.create.size);
@@ -386,24 +485,47 @@ fn save(app: &mut App) {
         return;
     }
     let size = app.create.size;
-    let work: Vec<_> = app
+    let interaction = app.create.interaction;
+    // Primero las imágenes normales: son las que crean el paquete.
+    let mut work: Vec<_> = app
         .create
         .slots
         .iter()
-        .map(|(r, s)| (*r, s.source.clone(), s.hot))
+        .map(|((r, stage), s)| (*r, *stage, s.source.clone(), s.hot))
         .collect();
+    work.sort_by_key(|w| w.1);
+    let existing = app.packs.iter().find(|p| p.manifest.name == name).map(|p| p.id.clone());
+    if existing.is_none() && work.iter().all(|w| w.1.is_some()) {
+        app.error("Agrega al menos una imagen en «Normal»");
+        return;
+    }
     app.spawn(
         move || {
-            let mut id = None;
-            for (role, source, hot) in work {
+            let mut id = existing;
+            let mut has_states = false;
+            for (role, stage, source, hot) in work {
                 let (_, data) = convert::export(&source, size, hot).map_err(|e| e.to_string())?;
-                id = Some(packs::upsert_role(&name, role, &data).map_err(|e| e.to_string())?);
+                match (stage, &id) {
+                    (None, _) => id = Some(packs::upsert_role(&name, role, &data).map_err(|e| e.to_string())?),
+                    (Some(state), Some(id)) => {
+                        packs::set_state(id, role, state, &data).map_err(|e| e.to_string())?;
+                        has_states = true;
+                    }
+                    (Some(_), None) => return Err("falta la imagen normal".to_string()),
+                }
             }
-            id.ok_or_else(|| "no hay imágenes".to_string())
+            let id = id.ok_or_else(|| "no hay imágenes".to_string())?;
+            if has_states {
+                packs::edit(&id, |m| m.interaction = interaction).map_err(|e| e.to_string())?;
+            }
+            Ok(id)
         },
         |app, result| match result {
             Ok(id) => {
                 app.refresh();
+                if app.config.active_pack.as_deref() == Some(id.as_str()) {
+                    app.daemon(Request::Reload, "");
+                }
                 app.select_only(id);
                 app.view = View::All;
                 app.page = Page::Library;

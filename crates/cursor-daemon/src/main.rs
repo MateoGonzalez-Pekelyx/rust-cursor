@@ -3,6 +3,8 @@
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod interact;
+#[cfg(windows)]
 mod tray;
 
 #[cfg(windows)]
