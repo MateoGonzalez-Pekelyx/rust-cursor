@@ -4,6 +4,7 @@ use crate::preview::Anim;
 use crate::theme;
 use crate::widgets::{self, Icon};
 use cursor_core::convert::{self, SourceFrame};
+use cursor_core::effects::{Effect, Form, Kind, Sim, Trigger, MAX_EFFECTS};
 use cursor_core::format::Frame;
 use cursor_core::interaction::{Interaction, State};
 use cursor_core::ipc::Request;
@@ -38,6 +39,12 @@ struct Try {
 }
 
 pub struct CreateState {
+    effects_tab: bool,
+    effects: Vec<Effect>,
+    /// Si no se tocaron, al guardar se respetan los que ya tenga el paquete.
+    effects_touched: bool,
+    preview: Sim,
+    preview_down: bool,
     slots: BTreeMap<(Role, Stage), Slot>,
     stage: Stage,
     interaction: Interaction,
@@ -50,6 +57,11 @@ pub struct CreateState {
 impl Default for CreateState {
     fn default() -> Self {
         Self {
+            effects_tab: false,
+            effects: Vec::new(),
+            effects_touched: false,
+            preview: Sim::default(),
+            preview_down: false,
             slots: BTreeMap::new(),
             stage: None,
             interaction: Interaction::default(),
@@ -298,8 +310,14 @@ fn options(app: &mut App, ui: &mut egui::Ui) {
     ui.label(RichText::new("Nombre del paquete").color(theme::TEXT_DIM));
     ui.add(egui::TextEdit::singleline(&mut app.create.name).desired_width(f32::INFINITY));
     let name = app.create.name.trim();
-    if app.packs.iter().any(|p| p.manifest.name == name) {
+    if let Some(existing) = app.packs.iter().find(|p| p.manifest.name == name) {
         ui.small(RichText::new("Ya existe: se actualizarán sus cursores").color(theme::STAR));
+        if !existing.manifest.effects.is_empty() && ui.button("Cargar sus efectos").clicked() {
+            app.create.effects = existing.manifest.effects.clone();
+            app.create.interaction = existing.manifest.interaction;
+            app.create.effects_touched = true;
+            app.create.effects_tab = true;
+        }
     }
     ui.label(RichText::new("Tamaño").color(theme::TEXT_DIM));
     ui.horizontal(|ui| {
@@ -353,7 +371,7 @@ fn options(app: &mut App, ui: &mut egui::Ui) {
             );
         }
     }
-    ui.add_enabled_ui(!app.create.slots.is_empty(), |ui| {
+    ui.add_enabled_ui(!app.create.slots.is_empty() || app.create.effects_touched, |ui| {
         if ui.add_sized([wide, 40.0], theme::primary("Guardar paquete")).clicked() {
             save(app);
         }
@@ -362,6 +380,8 @@ fn options(app: &mut App, ui: &mut egui::Ui) {
             app.create.slots.clear();
             app.create.role = Role::Normal;
             app.create.stage = None;
+            app.create.effects.clear();
+            app.create.effects_touched = false;
             app.create.interaction = Interaction::default();
         }
     });
@@ -436,6 +456,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         "Crear",
         "Una imagen o GIF por apariencia y por clic. Lo que dejes vacío no cambia",
     );
+    ui.horizontal(|ui| {
+        for (tab, label) in [(false, "Imágenes"), (true, "Efectos")] {
+            let button = egui::Button::selectable(app.create.effects_tab == tab, label);
+            if ui.add_sized([130.0, 30.0], button).clicked() {
+                app.create.effects_tab = tab;
+            }
+        }
+    });
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         let space = Vec2::new(ui.available_width(), ui.available_height().max(600.0));
         let (area, _) = ui.allocate_exact_size(space, Sense::hover());
@@ -445,12 +473,132 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         let middle = area.width() - left - right - gap * 2.0;
         let at =
             |x: f32, width: f32| Rect::from_min_size(area.min + Vec2::new(x, 0.0), Vec2::new(width, area.height()));
-        column(ui, at(0.0, left), "slots", |ui| slots(app, ui));
-        column(ui, at(left + gap, middle), "editor", |ui| editor(app, ui));
+        if app.create.effects_tab {
+            column(ui, at(0.0, left), "effects", |ui| effect_list(app, ui));
+            column(ui, at(left + gap, middle), "stage", |ui| effect_stage(app, ui));
+        } else {
+            column(ui, at(0.0, left), "slots", |ui| slots(app, ui));
+            column(ui, at(left + gap, middle), "editor", |ui| editor(app, ui));
+        }
         column(ui, at(left + middle + gap * 2.0, right), "options", |ui| {
             options(app, ui)
         });
     });
+}
+
+fn effect_list(app: &mut App, ui: &mut egui::Ui) {
+    ui.label(RichText::new("Efectos").font(theme::bold(18.0)));
+    let state = &mut app.create;
+    ui.add_enabled_ui(state.effects.len() < MAX_EFFECTS, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for kind in Kind::ALL {
+                if ui.button(format!("+ {}", kind.label())).clicked() {
+                    state.effects.push(Effect::new(kind));
+                    state.effects_touched = true;
+                }
+            }
+        });
+    });
+    let before = state.effects.clone();
+    let mut remove = None;
+    egui::ScrollArea::vertical()
+        .id_salt("effect-list")
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            for (i, e) in state.effects.iter_mut().enumerate() {
+                ui.push_id(i, |ui| {
+                    theme::card().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(e.kind.label()).strong());
+                            ui.color_edit_button_srgb(&mut e.color);
+                            if ui.button("Quitar").clicked() {
+                                remove = Some(i);
+                            }
+                        });
+                        if e.kind.uses_trigger() {
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut e.trigger, Trigger::Press, "Al apretar");
+                                ui.selectable_value(&mut e.trigger, Trigger::Release, "Al soltar");
+                            });
+                        }
+                        ui.add(egui::Slider::new(&mut e.size, 2..=150).text("Tamaño"));
+                        if e.kind != Kind::Glow {
+                            ui.add(egui::Slider::new(&mut e.duration_ms, 80..=3000).text("ms"));
+                        }
+                        ui.add(egui::Slider::new(&mut e.intensity, 1..=10).text("Fuerza"));
+                    });
+                });
+            }
+        });
+    if let Some(i) = remove {
+        state.effects.remove(i);
+    }
+    if state.effects != before {
+        state.effects_touched = true;
+        state.preview = Sim::default();
+    }
+}
+
+fn effect_stage(app: &mut App, ui: &mut egui::Ui) {
+    ui.vertical_centered(|ui| ui.label(RichText::new("Mueve y haz clic aquí").color(theme::TEXT_DIM)));
+    let (pad, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+    ui.painter().rect_filled(pad, 0.0, theme::BG);
+    let state = &mut app.create;
+    if state.preview.is_empty() && !state.effects.is_empty() {
+        state.preview = Sim::new(&state.effects);
+    }
+    let settings = state.interaction;
+    let (time, pos, down) = ui.input(|i| {
+        let down = i.pointer.primary_down()
+            || (settings.right_click && i.pointer.secondary_down())
+            || (settings.middle_click && i.pointer.middle_down());
+        (i.time, i.pointer.latest_pos(), down)
+    });
+    let now = (time * 1000.0) as u64;
+    let inside = pos.filter(|p| pad.contains(*p));
+    state.preview.pointer(inside.map(|p| (p.x, p.y)), now);
+    let down = down && (response.hovered() || response.is_pointer_button_down_on());
+    if let Some(p) = inside {
+        if down && !state.preview_down {
+            state.preview.click(Trigger::Press, p.x, p.y, now);
+        } else if !down && state.preview_down {
+            state.preview.click(Trigger::Release, p.x, p.y, now);
+        }
+    }
+    state.preview_down = down;
+
+    let painter = ui.painter().with_clip_rect(pad);
+    for s in state.preview.shapes(now) {
+        let [r, g, b] = s.color;
+        let color = |a: f32| egui::Color32::from_rgba_unmultiplied(r, g, b, (a * 255.0) as u8);
+        let center = egui::pos2(s.x, s.y);
+        match &s.form {
+            Form::Dot => {
+                painter.circle_filled(center, s.r, color(s.alpha));
+            }
+            Form::Ring(w) => {
+                painter.circle_stroke(center, s.r, Stroke::new(*w as f32, color(s.alpha)));
+            }
+            Form::Stroke(nodes) => {
+                for pair in nodes.windows(2) {
+                    let (a, b) = (pair[0], pair[1]);
+                    painter.line_segment(
+                        [egui::pos2(a.x, a.y), egui::pos2(b.x, b.y)],
+                        Stroke::new(a.r + b.r, color((a.alpha + b.alpha) / 2.0)),
+                    );
+                }
+            }
+            Form::Soft => {
+                for step in 1..=8 {
+                    painter.circle_filled(center, s.r * step as f32 / 8.0, color(s.alpha / 8.0));
+                }
+            }
+        }
+    }
+    if state.preview.animating() {
+        ui.ctx().request_repaint();
+    }
 }
 
 fn export_file(app: &mut App, key: (Role, Stage)) {
@@ -486,6 +634,7 @@ fn save(app: &mut App) {
     }
     let size = app.create.size;
     let interaction = app.create.interaction;
+    let effects = app.create.effects_touched.then(|| app.create.effects.clone());
     // Primero las imágenes normales: son las que crean el paquete.
     let mut work: Vec<_> = app
         .create
@@ -515,8 +664,14 @@ fn save(app: &mut App) {
                 }
             }
             let id = id.ok_or_else(|| "no hay imágenes".to_string())?;
-            if has_states {
-                packs::edit(&id, |m| m.interaction = interaction).map_err(|e| e.to_string())?;
+            if has_states || effects.is_some() {
+                packs::edit(&id, |m| {
+                    m.interaction = interaction;
+                    if let Some(effects) = effects {
+                        m.effects = effects;
+                    }
+                })
+                .map_err(|e| e.to_string())?;
             }
             Ok(id)
         },

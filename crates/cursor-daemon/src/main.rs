@@ -5,6 +5,8 @@ mod app;
 #[cfg(windows)]
 mod interact;
 #[cfg(windows)]
+mod overlay;
+#[cfg(windows)]
 mod tray;
 
 #[cfg(windows)]

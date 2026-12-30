@@ -1,6 +1,6 @@
 //! Cambia el cursor según el clic y el arrastre. Usa Raw Input: sin hooks ni inyección,
 //! y solo escucha cuando el paquete activo tiene estados.
-use crate::app;
+use crate::{app, overlay};
 use cursor_core::interaction::{change, Phase, State};
 use cursor_core::packs::Pack;
 use cursor_core::win::cursors;
@@ -87,6 +87,12 @@ pub fn listen(hwnd: HWND, on: bool) {
     if unsafe { RegisterRawInputDevices(&device, 1, size) } == 0 && on {
         app::log("no se pudo escuchar el mouse");
     }
+    let effects = app::apply_lock()
+        .as_ref()
+        .filter(|_| on)
+        .map(|live| live.pack.manifest.effects.clone())
+        .unwrap_or_default();
+    overlay::configure(hwnd, &effects);
 }
 
 /// Botones lógicos que cambiaron: (apretados, soltados).
@@ -142,6 +148,7 @@ pub fn on_input(hwnd: HWND, lparam: LPARAM) -> bool {
         wanted |= MIDDLE;
     }
     let before = live.phase;
+    let was_held = live.held;
 
     if down & wanted != 0 {
         unsafe {
@@ -172,6 +179,7 @@ pub fn on_input(hwnd: HWND, lparam: LPARAM) -> bool {
             }
         }
     }
+    overlay::input(hwnd, down & wanted != 0, up & (was_held | (down & wanted)) != 0);
     before != live.phase
 }
 

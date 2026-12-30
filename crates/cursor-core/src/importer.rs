@@ -47,7 +47,12 @@ fn extension(path: &Path) -> String {
 }
 
 fn wanted(path: &Path) -> bool {
-    matches!(extension(path).as_str(), "cur" | "ani" | "inf")
+    matches!(extension(path).as_str(), "cur" | "ani" | "inf") || is_manifest(path)
+}
+
+fn is_manifest(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(packs::MANIFEST))
 }
 
 fn stem(path: &Path) -> String {
@@ -110,7 +115,10 @@ fn scan(dir: &Path, depth: usize, count: &mut usize, out: &mut BTreeMap<PathBuf,
 }
 
 fn assign(files: &[PathBuf], warnings: &mut Vec<String>) -> (Option<String>, BTreeMap<Role, PathBuf>) {
-    let mut cursors: Vec<&PathBuf> = files.iter().filter(|p| extension(p) != "inf").collect();
+    let mut cursors: Vec<&PathBuf> = files
+        .iter()
+        .filter(|p| extension(p) != "inf" && !is_manifest(p))
+        .collect();
     cursors.sort();
     let valid: Vec<&PathBuf> = cursors
         .into_iter()
@@ -194,8 +202,46 @@ pub fn install(name: &str, source: &str, files: &BTreeMap<Role, PathBuf>) -> Res
         dir: dir.clone(),
         manifest,
     };
+    publish(&staging, staged, previous)
+}
+
+/// Importa un paquete completo de RustCursor, con estados, efectos y ajustes.
+fn install_full(folder: &Path, source: &str) -> Result<String> {
+    let path = folder.join(packs::MANIFEST);
+    let text = String::from_utf8(format::read_limited(&path, 1024 * 1024)?)
+        .map_err(|_| CoreError::Pack("pack.toml no es texto".into()))?;
+    let mut manifest: Manifest = toml::from_str(&text).map_err(|e| CoreError::Pack(e.to_string()))?;
+    if manifest.name.trim().is_empty() || manifest.all_files().any(|f| !packs::is_safe_name(f)) {
+        return Err(CoreError::Pack("pack.toml no válido".into()));
+    }
+    let staging = Staging::new()?;
+    let dir = staging.0.join("pack");
+    paths::ensure_dir(&dir)?;
+    for file in manifest.all_files() {
+        let data = format::read_limited(&folder.join(file), MAX_FILE_BYTES)?;
+        format::validate(&data)?;
+        let out = dir.join(file);
+        fs::write(&out, data).map_err(|e| CoreError::io(&out, e))?;
+    }
+    let previous = packs::list()?
+        .into_iter()
+        .find(|p| p.manifest.name == manifest.name && p.manifest.source == source);
+    manifest.source = source.to_string();
+    manifest.folder = previous.as_ref().and_then(|p| p.manifest.folder.clone());
+    manifest.favorite = previous.as_ref().is_some_and(|p| p.manifest.favorite);
+    let staged = Pack {
+        id: String::new(),
+        dir,
+        manifest,
+    };
+    publish(&staging, staged, previous)
+}
+
+fn publish(staging: &Staging, staged: Pack, previous: Option<Pack>) -> Result<String> {
     staged.validate()?;
     staged.save_manifest()?;
+    let dir = staged.dir;
+    let name = staged.manifest.name.as_str();
 
     let packs_dir = paths::packs_dir()?;
     let id = match previous {
@@ -222,6 +268,13 @@ fn import_tree(root: &Path, fallback: &str, source: &str, report: &mut Report) -
     let mut groups = BTreeMap::new();
     scan(root, 0, &mut 0, &mut groups)?;
     for (dir, files) in groups {
+        if files.iter().any(|f| is_manifest(f)) {
+            match install_full(&dir, source) {
+                Ok(id) => report.installed.push(id),
+                Err(e) => report.warnings.push(format!("{}: {e}", stem(&dir))),
+            }
+            continue;
+        }
         let (scheme_name, map) = assign(&files, &mut report.warnings);
         if map.is_empty() {
             continue;
@@ -296,4 +349,39 @@ pub fn import(inputs: &[PathBuf], source: &str) -> Result<Report> {
         return Err(CoreError::Pack(why));
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_pack_keeps_states_and_effects() -> Result<()> {
+        let base = std::env::temp_dir().join(format!("rc-full-{}", std::process::id()));
+        let source = base.join("src/p-x");
+        paths::ensure_dir(&source)?;
+        std::env::set_var("RUSTCURSOR_HOME", base.join("home"));
+        let data = format::encode_cur(&format::Bitmap {
+            width: 32,
+            height: 32,
+            hot_x: 0,
+            hot_y: 0,
+            rgba: vec![255; 32 * 32 * 4],
+        })?;
+        for f in ["a.cur", "b.cur"] {
+            paths::atomic_write(&source.join(f), &data)?;
+        }
+        let toml = "name = \"X\"\n[files]\nNormal = \"a.cur\"\n[states.Pressed]\nNormal = \"b.cur\"\n[[effects]]\nkind = \"Sparks\"\n";
+        paths::atomic_write(&source.join(packs::MANIFEST), toml.as_bytes())?;
+        let report = import(&[base.join("src")], "local")?;
+        let pack = Pack::load(&report.installed[0])?;
+        assert_eq!(pack.manifest.effects.len(), 1);
+        assert!(pack
+            .manifest
+            .state_file(crate::interaction::State::Pressed, Role::Normal)
+            .is_some());
+        pack.validate()?;
+        let _ = fs::remove_dir_all(base);
+        Ok(())
+    }
 }

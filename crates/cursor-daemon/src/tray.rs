@@ -1,4 +1,4 @@
-use crate::{app, interact};
+use crate::{app, interact, overlay};
 use anyhow::{bail, Result};
 use cursor_core::config::Config;
 use cursor_core::packs;
@@ -43,6 +43,10 @@ fn schedule_trim(hwnd: HWND) {
 }
 
 fn trim_memory() {
+    // Con efectos activos, vaciar la memoria los haría tartamudear.
+    if overlay::active() {
+        return;
+    }
     unsafe { SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, 0) };
 }
 
@@ -267,6 +271,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
         WM_TIMER if wparam == interact::RELEASE_TIMER => {
             interact::on_timer(hwnd);
             schedule_trim(hwnd);
+            0
+        }
+        WM_TIMER if wparam == overlay::FRAME_TIMER => {
+            overlay::frame(hwnd);
             0
         }
         m if m != 0 && m == TASKBAR_CREATED.load(Ordering::Relaxed) => {

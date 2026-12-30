@@ -6,7 +6,7 @@ Unicode true
 !ifndef BIN
   !define BIN "..\target\release"
 !endif
-!define VERSION "1.1.0"
+!define VERSION "1.2.1"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\RustCursor"
 
 Name "RustCursor"

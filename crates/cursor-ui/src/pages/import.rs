@@ -19,7 +19,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             );
             widgets::icon(ui.painter(), rect.center(), Icon::Import, theme::TEXT);
             ui.label(RichText::new("Arrastra tus archivos aquí").font(theme::bold(20.0)));
-            ui.label(RichText::new("ZIP, temas de Linux (.tar.*), .inf, .cur y .ani").color(theme::TEXT_DIM));
+            ui.label(
+                RichText::new("Paquetes de RustCursor, ZIP, temas de Linux (.tar.*), .inf, .cur y .ani")
+                    .color(theme::TEXT_DIM),
+            );
             ui.add_space(10.0);
             let wide = egui::vec2(220.0, 36.0);
             if ui.add(theme::primary("Abrir archivos…").min_size(wide)).clicked() {

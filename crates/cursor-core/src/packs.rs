@@ -1,3 +1,4 @@
+use crate::effects::Effect;
 use crate::interaction::{Interaction, State};
 use crate::{format, paths, CoreError, Result, Role};
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,9 @@ pub struct Manifest {
 
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub states: BTreeMap<State, BTreeMap<Role, String>>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<Effect>,
 }
 
 impl Manifest {
@@ -35,8 +39,9 @@ impl Manifest {
         self.states.get(&state).and_then(|m| m.get(&role))
     }
 
+    /// Si el daemon tiene que escuchar el mouse para este paquete.
     pub fn is_interactive(&self) -> bool {
-        self.states.values().any(|m| !m.is_empty())
+        !self.effects.is_empty() || self.states.values().any(|m| !m.is_empty())
     }
 }
 
